@@ -1,0 +1,326 @@
+# ============================================================
+# OBWX 项目配置文件
+# ============================================================
+
+# ============================================================
+# 数据集配置
+# ============================================================
+dataset:
+  name: "OBWX"
+  version: "v1.0"
+
+# ============================================================
+# 数据路径配置
+# ============================================================
+data:
+  raw_root: "./data/obwx_raw"
+  processed_root: "./data/obwx_processed"
+
+# ============================================================
+# 输出路径配置
+# ============================================================
+output:
+  model_save_path: "./output/models"
+  results_path: "./output/results"
+  logs_path: "./output/logs"
+# ============================================================
+# 训练参数配置
+# ============================================================
+training:
+  batch_size: 64
+  epochs: 80
+  num_workers: 0
+  pin_memory: true
+
+# ============================================================
+# 优化器配置（支持分层学习率）
+# ============================================================
+optimizer:
+  type: "AdamW"
+  lr: 0.0001
+  weight_decay: 0.00001
+  lr_scale_backbone: 0.1
+  lr_scale_head: 1.0
+  lr_scale_transformer: 0.5
+  lr_scale_cnn: 0.1
+
+# ============================================================
+# 数据增强配置
+# ============================================================
+augmentation:
+  train:
+    image_size: 224
+    horizontal_flip_prob: 0.0
+    rotation_limit: 5
+    rotation_prob: 0.3
+    brightness_limit: 0.1
+    contrast_limit: 0.1
+    brightness_prob: 0.3
+  val:
+    image_size: 224
+
+  # ------------------------------------------------------------
+  # 古文字专用增强（data/ancient_augment.py）
+  # 置 enabled: false 即完全回退到上面的通用增强，行为与改造前一致。
+  # 设计原则：
+  #   1) 全局禁用水平翻转 —— 古文字有方向性，镜像可能变成另一个字；
+  #   2) 一切边界填充必须是白(255) —— 白底黑字图上黑边 = 凭空造笔画；
+  #   3) 亮度/对比度对二值化后的图近乎恒等，故换成形变 + 笔画粗细。
+  # ------------------------------------------------------------
+  ancient:
+    enabled: true
+    # 几何（保结构）
+    affine_prob: 0.6
+    scale_limit: 0.12
+    translate_percent: 0.06
+    rotate_limit: 8
+    shear_limit: 5
+    perspective_prob: 0.2
+    perspective_scale: 0.06
+    # 非刚性形变（刻写 / 拓印 / 甲骨裂纹）
+    elastic_prob: 0.25
+    elastic_alpha: 40
+    elastic_sigma: 6
+    elastic_alpha_affine: 10
+    grid_distort_prob: 0.2
+    grid_num_steps: 5
+    grid_distort_limit: 0.15
+    optical_distort_prob: 0.15
+    optical_distort_limit: 0.08
+    optical_shift_limit: 0.05
+    # 笔画形态（毛笔粗细 / 刀刻深浅）
+    morph_prob: 0.3
+    morph_scale: 2
+    # 残损 / 遮挡
+    coarse_dropout_prob: 0.25
+    coarse_dropout_max_holes: 3
+    coarse_dropout_max_size: 24
+    gridmask_prob: 0.0        # 网格遮挡对细笔画过于致命，默认关闭
+    gridmask_ratio: 0.5
+    gridmask_rotate: 0
+    # 成像质量
+    downscale_prob: 0.2
+    downscale_min: 0.5
+    downscale_max: 0.9
+    blur_prob: 0.2
+    blur_limit: 3
+    sharpen_prob: 0.2
+    noise_prob: 0.2
+    noise_std_min: 0.01
+    noise_std_max: 0.05
+    # B7 笔画区域感知增强（OracleGCD, ICDAR 2025 的细粒度分支思想）
+    # 先用自适应阈值分割定位显著笔画区域，再只在这些区域上做局部扰动，
+    # 避免整图随机变换把"区分性笔画"整体抹掉。
+    stroke_aware_prob: 0.35
+    stroke_aware_max_regions: 2
+    stroke_aware_min_area_ratio: 0.004     # 过滤石花噪点（占整图面积下限）
+    stroke_aware_max_area_ratio: 0.35      # 过滤整版墨块（占整图面积上限）
+    stroke_aware_warp_alpha: 5.0           # 局部形变位移标准差（像素）
+    stroke_aware_warp_sigma: 4.0           # 位移场平滑尺度
+    stroke_aware_morph_scale: 2
+    stroke_aware_dropout_max_ratio: 0.25
+
+  # 三通道同值归一化。preprocess.py 把灰度图复制成 3 通道后仍按 ImageNet
+  # 三通道 mean/std 归一化 —— 那是"伪彩色"，会给三个通道注入不同的偏置。
+  # 打开本项后 mean/std 三通道取同值 (0.449 / 0.226)，与 maxvit_v2 的
+  # gray_stem（stem 权重按通道求平均）配套使用。
+  gray_norm: true
+
+  # "resize"   : 直接拉伸到 image_size（会改变字形长宽比，历史行为）
+  # "pad_crop" : 保持长宽比等比缩放后白底补齐 / 居中裁切（保留字形比例，推荐）
+  resize_mode: "pad_crop"
+
+  # ------------------------------------------------------------------
+  # 离线预处理（data/preprocess.py）把原图规整成正方形的方式
+  #   "crop"（旧）：画布放大到 image_size*1.143 后**居中裁**出 image_size。
+  #                实测中位数 11.3% 的字形墨迹被裁掉，59.6% 的图片损失 >5%。
+  #   "pad"  （新）：等比缩放到最长边 = image_size 后白底补齐，不裁任何像素。
+  #   "tight"（最优，默认）：先按墨迹包围盒紧裁掉空白边，再缩放到最长边 =
+  #            image_size 并白底补齐。实测墨迹占画面 22.4%（crop 16.7%、
+  #            pad 13.2%），且只丢掉约 0.4% 的极值噪点，笔画基本无损。
+  # 改成 "crop" 可复现 93.63% / 94.10% 那几次的旧数据。
+  # 修改本项后**必须**重跑 `python data/preprocess.py` 并重新训练。
+  # ------------------------------------------------------------------
+  fit_mode: "tight"
+
+# ============================================================
+# 数据集划分配置
+# ============================================================
+split:
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  min_images_per_class: 15
+  max_images_per_class: 20
+
+# ============================================================
+# 全局默认模型配置（各模型可单独覆盖）
+# ============================================================
+default_model_config:
+  freeze_strategy: "frozen"
+  hidden_dims: [512]
+  dropout_rates: [0.2]
+  activation: "relu"
+  attention_dropout: 0.0
+
+# ============================================================
+# 模型专项配置
+# ============================================================
+models:
+  # ---- CNN 模型 ----
+  ResNet18:
+    freeze_strategy: "full"          # 全量微调
+    hidden_dims: [512]
+    dropout_rates: [0.2]
+    activation: "relu"
+
+  EfficientNet-B3:
+    freeze_strategy: "full"          # 全量微调
+    hidden_dims: [1024, 512]
+    dropout_rates: [0.3, 0.2]
+    activation: "silu"
+
+  DenseNet121:
+    freeze_strategy: "frozen"
+    hidden_dims: [1024, 512]
+    dropout_rates: [0.4, 0.2]
+    activation: "relu"
+    attention_dropout: 0.0
+
+  # ---- Transformer 模型 ----
+  ViT-B/16:
+    freeze_strategy: "frozen"
+    hidden_dims: [1024, 512]
+    dropout_rates: [0.3, 0.2]
+    activation: "gelu"
+
+  Swin Transformer:
+    freeze_strategy: "frozen"
+    hidden_dims: [1024, 512]
+    dropout_rates: [0.3, 0.2]
+    activation: "gelu"
+
+  # ---- 现代 CNN 模型 ----
+  ConvNeXt-Tiny:
+    freeze_strategy: "frozen"
+    hidden_dims: [512]
+    dropout_rates: [0.2]
+    activation: "gelu"
+
+  EfficientNetV2-S:
+    freeze_strategy: "frozen"
+    hidden_dims: [512]
+    dropout_rates: [0.2]
+    activation: "gelu"
+
+  MaxViT-T:
+    freeze_strategy: "frozen"
+    hidden_dims: [512]
+    dropout_rates: [0.2]
+    activation: "gelu"
+
+  RegNetY-4GF:
+    freeze_strategy: "frozen"
+    hidden_dims: [512]
+    dropout_rates: [0.2]
+    activation: "gelu"
+
+  # ---- 轻量级模型 ----
+  MobileNetV3-Large:
+    freeze_strategy: "full"          # 全量微调
+    hidden_dims: [256]
+    dropout_rates: [0.3]
+    activation: "relu"
+
+  ShuffleNetV2:
+    freeze_strategy: "full"          # 全量微调
+    hidden_dims: [256]
+    dropout_rates: [0.3]
+    activation: "relu"
+
+  # ---- 混合模型 ----
+  Hybrid-CNN-Transformer:
+    cnn_backbone: "resnet18"
+    transformer_dim: 512
+    num_heads: 8
+    num_layers: 2
+    dropout: 0.1
+    freeze_strategy: "frozen"
+    use_cls_token: true
+    pool_type: "cls"
+    hidden_dims: [512]
+    dropout_rates: [0.2]
+    activation: "gelu"
+
+# ============================================================
+# 损失函数（默认与历史一致：CE + 标签平滑 0.1；可由 enhance.loss 覆盖）
+#   type: "ce" | "cb"(类别均衡) | "focal"
+# 说明：本项目每类样本数被限制在 15~20 张，长尾并不极端，
+#       因此优先用 ce；若某次划分长尾明显再切 cb (beta 0.999~0.9999)。
+# ============================================================
+loss:
+  type: "ce"
+  label_smoothing: 0.1
+  beta: 0.999
+  gamma: 1.5
+
+# ============================================================
+# Mixup / CutMix
+# 古文字上 CutMix 可能把关键笔画整块切掉，故 switch_prob 取小值（以 Mixup 为主）。
+# ============================================================
+mixup:
+  enabled: true
+  prob: 0.5
+  mixup_alpha: 0.4
+  cutmix_alpha: 0.5
+  switch_prob: 0.2
+
+# ============================================================
+# EMA 权重平均（每类 15~20 张，单步梯度噪声大，EMA 通常稳定 +0.3~1.0 个点）
+# ============================================================
+ema:
+  enabled: true
+  decay: 0.9995
+  warmup_steps: 200
+
+# ============================================================
+# TTA（仅作用于测试/验证阶段，不影响训练）
+# 禁用翻转：古文字有方向性。
+# ============================================================
+tta:
+  enabled: true
+  scales: [0.92, 1.0, 1.08]
+  rotations: [-4.0, 0.0, 4.0]
+  probs: false
+
+# ============================================================
+# 渐进式解冻（替代此前从未生效的 unfreeze_epoch / lr_reduce_factor）
+#   epochs: 在这些 epoch 号触发解冻
+#   stages: 对应解冻到第几个 stage（0 = 解冻 stem，1..4 = 解冻第 N 个 stage 及之后）
+# 仅对 freeze_strategy="frozen" 的模型有意义；"full" 全量微调时请保持 enabled: false。
+# ============================================================
+progressive_unfreeze:
+  enabled: false
+  epochs: [3, 8]
+  stages: [3, 1]
+  lr_reduce_factor: 0.5
+
+# ============================================================
+# 训练额外配置
+# ============================================================
+random_seed: 42
+device: "cuda"
+use_layerwise_lr: true
+best_val_threshold: 0.1
+grad_clip_norm: 1.0
+
+# ============================================================
+# 支持的图片扩展名
+# ============================================================
+image_extensions:
+  - ".jpg"
+  - ".jpeg"
+  - ".png"
+  - ".JPG"
+  - ".JPEG"
+  - ".PNG"
